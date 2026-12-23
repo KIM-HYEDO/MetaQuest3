@@ -1,0 +1,325 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{background:#0a1425;color:#f3f7ff;font:22px system-ui;padding:8vw}
+button{background:#69ebc2;color:#102138;border:0;border-radius:14px;padding:18px 28px;font:bold 24px system-ui}
+pre{white-space:pre-wrap;font:20px system-ui;color:#b5cde5}
+</style>
+<title>Quest controller tracking</title>
+<h2>Quest Pose · WebRTC / UDP</h2><p>VR에서 양손 좌표와 PC 응답을 확인하세요.</p>
+<button id="start">Start VR tracking</button>
+<button id="exit" hidden>EXIT</button>
+<pre id="status">Ready</pre>
+<script>
+const button=document.querySelector('#start'), label=document.querySelector('#status');
+let active=null;
+const exitButton=document.querySelector('#exit');
+async function exitVR(r){
+  if(!r || r!==active || r.exiting)return;
+  r.exiting=true;
+  clearPending(r);
+  try{
+    await r.session.end();
+    finish(r);
+  }catch(e){
+    r.exiting=false;
+    label.textContent=String(e);
+    if(active===r)sync(r);
+  }
+}
+exitButton.onclick=()=>exitVR(active);
+
+// Intersect the pointing ray with the same viewer-space plane as the panel.
+const exitBox={x:759,y:403,w:231,h:84};
+function pointer(r,frame,source){
+  if(!r.viewer || source.targetRayMode!=='tracked-pointer')return null;
+  const ray=frame.getPose(source.targetRaySpace,r.viewer);
+  if(!ray)return null;
+  const m=ray.transform.matrix;
+  if(m[10]<.001)return null;
+  const distance=(m[14]+1.45)/m[10];
+  if(distance<=0)return null;
+  const x=512+800*(m[12]-distance*m[8]);
+  const y=256-800*(m[13]-distance*m[9]);
+  if(x<0 || x>1024 || y<0 || y>512)return null;
+  const b=exitBox;
+  return {x,y,hit:x>=b.x && x<=b.x+b.w && y>=b.y && y<=b.y+b.h};
+}
+
+// Draw a panel 1.45 m in front of the viewer, using each eye's projection.
+function createPanel(gl){
+  const surface=document.createElement('canvas');
+  surface.width=1024;
+  surface.height=512;
+  const ctx=surface.getContext('2d');
+  const program=gl.createProgram();
+  function attach(type,source){
+    const shader=gl.createShader(type);
+    gl.shaderSource(shader,source);
+    gl.compileShader(shader);
+    if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(program,shader);
+    gl.deleteShader(shader);
+  }
+  attach(gl.VERTEX_SHADER,`
+    attribute vec2 corner;
+    uniform mat4 projection, view;
+    varying vec2 uv;
+    void main(){
+      uv=vec2(.5+.5*corner.x,.5-.5*corner.y);
+      gl_Position=projection*view*vec4(corner*vec2(.64,.32),-1.45,1.);
+    }`);
+  attach(gl.FRAGMENT_SHADER,`
+    precision mediump float;
+    varying vec2 uv;
+    uniform sampler2D panel;
+    void main(){gl_FragColor=texture2D(panel,uv);}`);
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  const corners=gl.getAttribLocation(program,'corner');
+  const projection=gl.getUniformLocation(program,'projection');
+  const view=gl.getUniformLocation(program,'view');
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+  gl.vertexAttribPointer(corners,2,gl.FLOAT,false,0,0);
+  gl.enableVertexAttribArray(corners);
+  gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  let painted=-Infinity;
+  function text(str,x,y,size,color='#f3f7ff',font='sans-serif'){
+    ctx.fillStyle=color;
+    ctx.font='600 '+size+'px '+font;
+    ctx.fillText(str,x,y);
+  }
+  return (r,frame,controllers)=>{
+    const viewer=frame.getViewerPose(r.viewer);
+    if(!viewer)return;
+    const now=performance.now();
+    if(now-painted>=50){
+      painted=now;
+      const ok=now-r.reply<1000;
+      ctx.fillStyle='#102138';ctx.fillRect(0,0,1024,512);
+      text('QUEST   /   UDP',42,66,34);
+      text(ok?'●  PC 응답 정상':'●  PC 응답 대기',710,66,32,ok?'#69ebc2':'#ffbb74');
+      ['X','Y','Z'].forEach((axis,i)=>text(axis+'  (m)',277+i*244,144,26,'#a1b8d3'));
+      ['left','right'].forEach((side,i)=>{
+        const y=215+i*118;
+        const hand=controllers.find(h=>h.hand===side);
+        ctx.fillStyle='#1a314b';ctx.fillRect(34,y-48,956,94);
+        text(i?'R  오른손':'L  왼손',58,y+11,32,i?'#ffad69':'#40dcd1');
+        if(hand)hand.position_m.forEach((v,j)=>text((v<0?'':'+')+v.toFixed(3),247+j*244,y+13,42,'#fff','monospace'));
+        else text('추적 대기 · 컨트롤러를 움직여 주세요',250,y+11,30,'#bccde0');
+      });
+      text('WebXR   '+(r.hz??'—')+' Hz',42,460,32);
+      text('트리거 또는 오른손 B',430,457,25,'#a1b8d3');
+      const pointers=Array.from(frame.session.inputSources,s=>pointer(r,frame,s)).filter(Boolean);
+      const hover=pointers.some(p=>p.hit);
+      ctx.fillStyle=hover?'#ffb4a2':'#f37f6c';
+      ctx.fillRect(exitBox.x,exitBox.y,exitBox.w,exitBox.h);
+      text('EXIT',831,458,36,'#241a20');
+      for(const p of pointers){
+        ctx.beginPath();
+        ctx.arc(p.x,p.y,10,0,Math.PI*2);
+        ctx.fillStyle='white';ctx.fill();
+        ctx.strokeStyle='#081122';ctx.lineWidth=3;ctx.stroke();
+      }
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,surface);
+    }
+    const layer=frame.session.renderState.baseLayer;
+    gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);
+    for(const eye of viewer.views){
+      const vp=layer.getViewport(eye);
+      gl.viewport(vp.x,vp.y,vp.width,vp.height);
+      gl.uniformMatrix4fv(projection,false,eye.projectionMatrix);
+      gl.uniformMatrix4fv(view,false,eye.transform.inverse.matrix);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    }
+  };
+}
+
+function report(state){
+  fetch('/state',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({state,stamp:performance.timeOrigin+performance.now()})}).catch(()=>{});
+}
+function clearPending(r){
+  const old=r.pc;
+  r.pc=r.channel=null;
+  old?.close();
+  r.retry=0;
+}
+function queueFrame(r){
+  if(active!==r || r.exiting || r.paused || r.ticket!=null || !r.space)return;
+  r.ticket=r.session.requestAnimationFrame((time,frame)=>{
+    r.ticket=null;
+    if(active!==r || r.paused)return;
+    try {
+      const controllers=[];
+      for(const source of frame.session.inputSources){
+        if(source.handedness==='right' && source.gamepad?.mapping==='xr-standard'){
+          const pressed=source.gamepad.buttons[5]?.pressed===true;
+          if(pressed && r.lastB===false){exitVR(r);return}
+          r.lastB=pressed;
+        }
+        if(!source.gripSpace)continue;
+        const pose=frame.getPose(source.gripSpace,r.space);
+        if(!pose)continue;
+        const {position:p,orientation:q}=pose.transform;
+        controllers.push({hand:source.handedness,position_m:[p.x,p.y,p.z],
+          rotation_quaternion:[q.x,q.y,q.z,q.w]});
+      }
+      const gl=r.gl;
+      gl.bindFramebuffer(gl.FRAMEBUFFER,frame.session.renderState.baseLayer.framebuffer);
+      gl.clearColor(.035,.075,.13,1);
+      gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+      if(performance.now()-r.last>500){
+        clearPending(r);
+        r.since=time;
+        r.frames=0;
+        r.hz=null;
+      }
+      r.frames++;
+      if(time-r.since>=1000){
+        r.hz=Math.round(1000*r.frames/(time-r.since));
+        r.frames=0;
+        r.since=time;
+      }
+      r.last=performance.now();
+      const head=frame.getViewerPose(r.space);
+      if(head && !head.emulatedPosition){
+        const {position:p,orientation:q}=head.transform;
+        controllers.push({hand:'head',position_m:[p.x,p.y,p.z],rotation_quaternion:[q.x,q.y,q.z,q.w]});
+      }
+      sendPose(r,time,controllers);
+      r.draw(r,frame,controllers);
+    }catch(e){
+      label.textContent=String(e);
+      if(!r.error)report('error');
+      r.error=true;
+    }finally{queueFrame(r)}
+  });
+}
+async function connectPose(r){
+  const pc=r.pc=new RTCPeerConnection({iceServers:[]});
+  r.progress=performance.now();
+  const channel=r.channel=pc.createDataChannel('pose',{ordered:false,maxRetransmits:0});
+  channel.onmessage=()=>{
+    if(r.pc!==pc)return;
+    r.reply=r.progress=performance.now();
+    r.error=false;
+  };
+  channel.onopen=()=>{if(r.pc===pc)r.progress=performance.now()};
+  channel.onclose=()=>retry(r,pc);
+  await pc.setLocalDescription(await pc.createOffer());
+  // The PC is the answering peer. Only local UDP candidates are used.
+  if(pc.iceGatheringState!=='complete'){
+    await new Promise(resolve=>{
+      const timer=setTimeout(resolve,1500);
+      pc.onicegatheringstatechange=()=>{
+        if(pc.iceGatheringState==='complete'){clearTimeout(timer);resolve()}
+      };
+    });
+  }
+  if(r.pc!==pc)return;
+  const res=await fetch('/offer',{method:'POST',headers:{'Content-Type':'application/json'},
+    signal:AbortSignal.timeout(6000),body:JSON.stringify(pc.localDescription)});
+  if(!res.ok)throw Error('HTTP '+res.status);
+  const answer=await res.json();
+  if(r.pc===pc)await pc.setRemoteDescription(answer);
+}
+function retry(r,pc){
+  if(r.pc!==pc)return;
+  clearPending(r);
+  r.retry=performance.now()+600;
+}
+function sendPose(r,time,controllers){
+  const now=performance.now();
+  if(!r.pc){
+    if(now>=r.retry){
+      const attempt=connectPose(r), pc=r.pc;
+      attempt.catch(e=>{label.textContent=String(e);retry(r,pc)});
+    }
+    return;
+  }
+  const open=r.channel.readyState==='open';
+  if(now-r.progress>(open?2000:10000)){retry(r,r.pc);return}
+  if(!open)return;
+  const seq=++r.seq;
+  if(r.channel.bufferedAmount>0)return;
+  const b=r.packet;
+  b.setUint32(0,0x32535051,true);
+  b.setBigUint64(16,BigInt(seq),true);
+  b.setFloat64(24,time/1000,true);
+  b.setFloat64(32,performance.timeOrigin+now,true);
+  let flags=0;
+  for(let i=0;i<3;i++){
+    const hand=controllers.find(c=>c.hand===['left','right','head'][i]);
+    if(hand)flags|=1<<i;
+    for(let j=0;j<7;j++){
+      const v=hand?(j<3?hand.position_m[j]:hand.rotation_quaternion[j-3]):0;
+      b.setFloat32(40+i*28+j*4,v,true);
+    }
+  }
+  b.setUint32(4,flags,true);
+  r.channel.send(b.buffer);
+}
+function sync(r){
+  if(active!==r)return;
+  const session=r.session;
+  if(r.ticket!=null)session.cancelAnimationFrame(r.ticket);
+  r.ticket=null;
+  clearPending(r);
+  r.lastB=undefined;
+  r.reply=-Infinity;
+  r.last=-Infinity;
+  r.paused=session.visibilityState!=='visible';
+  report(r.paused?'paused':'resuming');
+  queueFrame(r);
+}
+function finish(r){
+  if(active!==r)return;
+  active=null;
+  clearPending(r);
+  report('ended');
+  exitButton.hidden=true;
+  button.disabled=false;
+  button.textContent='Start VR tracking';
+  label.textContent='VR 세션이 종료됐습니다. 버튼을 눌러 다시 시작하세요.';
+}
+button.onclick=async()=>{
+  if(!navigator.xr){label.textContent='WebXR unavailable';return}
+  button.disabled=true;
+  let r;
+  try{
+    const session=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']});
+    r=active={session,seq:0,last:0,packet:new DataView(new ArrayBuffer(124))};
+    crypto.getRandomValues(new Uint8Array(r.packet.buffer,8,8));
+    exitButton.hidden=false;
+    session.addEventListener('selectstart',e=>{
+      if(active===r && !r.paused && pointer(r,e.frame,e.inputSource)?.hit)exitVR(r);
+    });
+    session.addEventListener('end',()=>finish(r),{once:true});
+    session.addEventListener('visibilitychange',()=>sync(r));
+    const gl=r.gl=document.createElement('canvas').getContext('webgl',{xrCompatible:true});
+    await gl.makeXRCompatible();
+    r.viewer=await session.requestReferenceSpace('viewer');
+    r.draw=createPanel(gl);
+    session.updateRenderState({baseLayer:new XRWebGLLayer(session,gl)});
+    r.space=await session.requestReferenceSpace('local-floor').catch(()=>session.requestReferenceSpace('local'));
+    if(active!==r)return;
+    label.textContent='Tracking';
+    sync(r);
+  }catch(e){
+    if(r){finish(r);r.session.end().catch(()=>{})}
+    button.disabled=false;
+    label.textContent='Could not start VR: '+e;
+  }
+};
+document.addEventListener('visibilitychange',()=>{
+  if(active && !document.hidden)sync(active);
+});
+window.addEventListener('pageshow',()=>{if(active)sync(active)});
+window.addEventListener('pagehide',()=>{if(active)report('paused')});
+</script>

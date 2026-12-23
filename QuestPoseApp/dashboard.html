@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quest Pose · 모션 모니터</title>
+<style>
+*{box-sizing:border-box}body{background:#f1f4f7;color:#182639;margin:0;font:15px system-ui,sans-serif}
+main{max-width:1220px;padding:3vw;margin:auto}header,nav,.row,h2{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:26px;letter-spacing:-1px;margin:6px 0 22px}small{letter-spacing:2px;font:bold 12px monospace;color:#577184}
+#state{padding:9px 16px;background:white;border-radius:30px;font-weight:bold}#state.live{background:#c7f5df;color:#08634b}
+section{border-radius:22px;background:#101e31;color:white;padding:20px 24px 16px}
+button,select{border:1px solid #40516a;background:#192b43;color:white;border-radius:9px;padding:9px 13px;font:inherit;cursor:pointer}
+button[aria-pressed=true]{background:white;color:#10233a}canvas{display:block;width:100%;height:clamp(380px,54vh,710px);touch-action:none;cursor:grab}
+.row{color:#bdcedd;font-size:13px}#rate{font:600 16px monospace;display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin:16px 0 0}
+#rate b{font-size:20px;font-variant-numeric:tabular-nums}
+#rx{color:#fff}#lh{color:#40dcd1}#rh{color:#ffad69}#hh{color:#cca8ff}#period{color:#bdcedd}
+aside{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:16px 0}
+article{border:1px solid #dce3eb;background:white;padding:20px;border-radius:18px;min-width:0}
+h2{font-size:18px;margin:0}h2 span{color:#607283;font-size:14px;font-weight:500}
+p{font-size:13px;color:#5b6f82;margin:18px 0 5px}.values{display:flex;gap:5px}
+.values div{flex:1;background:#f3f6f9;padding:6px 3px;border-radius:8px;font:600 clamp(13px,1.12vw,15px) monospace}
+.values small{display:block;margin-bottom:5px}footer{color:#576b80;font-size:13px;line-height:1.8}
+@media(max-width:1140px){aside{grid-template-columns:1fr}section,article{padding:14px}button,select{font-size:13px;padding:8px}.values div{padding:6px}}
+</style>
+<main>
+<header><div><small>QUEST 03 / POSE</small><h1>Quest 모션 모니터</h1></div><div id="state">서버 연결 중</div></header>
+<section>
+<nav><div id="reference" role="group" aria-label="기준 좌표계">기준　<button aria-pressed="true">World</button> <button aria-pressed="false">Head</button></div>
+<div id="views"><button aria-pressed="true">3D</button> <button>정면 XY</button> <button>위 XZ</button> <button>측면 ZY</button></div><div><button id="home">시점 초기화</button> <button id="focus">추적 중심</button></div>
+<select id="trail" aria-label="궤적 길이"><option value="0">궤적 끄기</option><option value="2" selected>최근 2초</option><option value="5">최근 5초</option></select>
+</nav>
+<div id="rate"><span>PC 수신 <b id="rx">—</b></span><span>왼손 <b id="lh">—</b></span><span>오른손 <b id="rh">—</b></span><span>헤드셋 <b id="hh">—</b></span><span>평균 간격 <b id="period">—</b></span></div>
+<canvas aria-label="양손과 헤드셋 위치와 이동 궤적"></canvas>
+<div class="row"><span id="axis"></span><span>회전축　<b style="color:#ff8181">X</b>　<b style="color:#81e29c">Y</b>　<b style="color:#76aaff">Z</b></span><span id="source">입력 대기</span></div>
+</section>
+<aside></aside>
+<footer>PC 수신률은 최근 약 0.5초간 수신한 패킷 수를 PC에서 측정한 경과 시간으로 나눕니다. 양손과 헤드셋은 같은 구간에 자세가 유효한 패킷만 셉니다. 궤적은 화면 갱신 시점에 표시한 좌표를 잇습니다.<br>World는 Quest의 추적 좌표계를 사용합니다. Head는 매 프레임 헤드셋의 위치와 방향을 기준으로 양손의 자세와 궤적을 표시합니다. 직접 UDP는 +Z, WebXR은 −Z가 앞쪽입니다.</footer>
+</main>
+<script>
+const $=s=>document.querySelector(s), canvas=$('canvas'), ctx=canvas.getContext('2d');
+const hands=['left','right','head'], colors=['#40dcd1','#ffad69','#cca8ff'], paths=[[],[],[]];
+let view=0, latest=null, seen=0, lastFrame=null, online=false;
+const cards=hands.map((h,i)=>{
+ const card=document.createElement('article');
+ const fields=letters=>'<div class="values">'+[...letters].map(l=>'<div><small>'+l+'</small><b>—</b></div>').join('')+'</div>';
+ card.innerHTML='<h2><strong><i style="color:'+colors[i]+'">●</i> '+(i===2?'헤드셋 H':i?'오른손 R':'왼손 L')+'</strong><span>대기</span></h2><p>위치 · m</p>'+fields('XYZ')+'<p>회전 · Quaternion</p>'+fields('XYZW');
+ $('aside').append(card);return card;
+});
+let nextRate=0;
+function updateRate(now,live){
+ if(now<nextRate)return;
+ nextRate=now+100;
+ const rates=live?latest.rates:null;
+ ['#rx','#lh','#rh','#hh'].forEach((id,i)=>{
+   $(id).textContent=rates?rates[i].toFixed(2)+' Hz':live?'측정 중':online?'0.00 Hz':'—';
+ });
+ $('#period').textContent=rates?.[0]?(1000/rates[0]).toFixed(2)+' ms':'—';
+}
+const stream=new EventSource('/events');
+stream.onmessage=e=>{
+ latest=JSON.parse(e.data);seen=performance.now();online=true;
+};
+stream.onerror=()=>{online=false;latest=null};
+function reset(){paths.forEach(p=>p.length=0);lastFrame=null}
+document.querySelectorAll('#views button').forEach((b,i)=>b.onclick=()=>{
+ view=i;
+ $('#home').hidden=$('#focus').hidden=i!==0;
+ canvas.style.cursor=i?'default':'grab';
+ document.querySelectorAll('#views button').forEach((a,j)=>a.setAttribute('aria-pressed',i===j))
+});
+function axes([,,,x,y,z,w]){
+ return [[1-2*(y*y+z*z),2*(x*y+w*z),2*(x*z-w*y)],
+ [2*(x*y-w*z),1-2*(x*x+z*z),2*(y*z+w*x)],
+ [2*(x*z+w*y),2*(y*z-w*x),1-2*(x*x+y*y)]]
+}
+let headMode=false;
+document.querySelectorAll('#reference button').forEach((button,i)=>button.onclick=()=>{
+ if(headMode===Boolean(i))return;
+ headMode=Boolean(i);
+ document.querySelectorAll('#reference button').forEach((b,j)=>b.setAttribute('aria-pressed',i===j));
+ reset();
+ home();
+});
+function displayPoses(f){
+ if(!f)return [null,null,null];
+ if(!headMode)return hands.map(h=>f[h]);
+ if(!f.head)return [null,null,null];
+ // R_head^T (p_hand - p_head), conjugate(q_head) * q_hand.
+ const [hx,hy,hz,x,y,z,w]=f.head;
+ const basis=axes(f.head);
+ function relative(p){
+  if(!p)return null;
+  const [px,py,pz,a,b,c,d]=p;
+  const position=basis.map(([u,v,t])=>u*(px-hx)+v*(py-hy)+t*(pz-hz));
+  return [...position,w*a-x*d-y*c+z*b,w*b+x*c-y*d-z*a,w*c-x*b+y*a-z*d,w*d+x*a+y*b+z*c];
+ }
+ return [relative(f.left),relative(f.right),[0,0,0,0,0,0,1]];
+}
+function line(x,y,u,v,color,width=1){
+ ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(u,v);ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke()
+}
+// Orthographic camera. Reflect Unity Z for display only, after quaternion rotation.
+let yaw=.66, pitch=.43, zoom=1, drag=null;
+let target=[0,.75,0];
+const home=()=>{yaw=.66;pitch=.43;zoom=headMode?1.5:1;target=headMode?[0,0,0]:[0,.75,0]};
+$('#focus').onclick=()=>{
+ const points=displayPoses(lastFrame).filter(Boolean);
+ if(points.length)target=[0,1,2].map(k=>points.reduce((sum,p)=>sum+p[k],0)/points.length);
+};
+$('#home').onclick=home;
+canvas.ondblclick=home;
+canvas.onpointerdown=e=>{
+ if(view!==0)return;
+ canvas.setPointerCapture(e.pointerId);
+ drag=[e.clientX,e.clientY,yaw,pitch];
+};
+canvas.onpointermove=e=>{
+ if(!drag)return;
+ yaw=drag[2]+(e.clientX-drag[0])*.008;
+ pitch=Math.max(-1.54,Math.min(1.54,drag[3]+(e.clientY-drag[1])*.008));
+};
+canvas.onlostpointercapture=()=>drag=null;
+canvas.onwheel=e=>{
+ if(view!==0)return;
+ e.preventDefault();
+ zoom=Math.max(.25,Math.min(6,zoom*Math.exp(-e.deltaY*.001)));
+};
+function space(w,h,poses,source){
+ const zSign=source==='Unity'?-1:1;
+ const c=Math.cos(yaw),s=Math.sin(yaw),u=Math.sin(pitch),v=Math.cos(pitch);
+ const unit=Math.min(w/3.6,h/2.9)*zoom;
+ function project([x,y,z]){
+  x-=target[0]; y-=target[1]; z=(z-target[2])*zSign;
+  const depth=x*s+z*c;
+  return [w/2+unit*(x*c-z*s),h/2+unit*(depth*u-y*v),depth*v+y*u];
+ }
+ function segment(p,q,color,width=1){
+  const a=project(p),b=project(q);
+  line(a[0],a[1],b[0],b[1],color,width);
+ }
+ const inks=['#ff8181','#81e29c','#76aaff'];
+ const basis=[[1,0,0],[0,1,0],[0,0,1]];
+ function offset(p,d,k){return d.map((n,j)=>p[j]+n*k)}
+ function frame(p,dirs,size){
+  dirs.forEach((d,k)=>{
+   const tip=offset(p,d,size), [x,y]=project(tip),[a,b]=project(p);
+   const angle=Math.atan2(y-b,x-a);
+   segment(p,tip,inks[k],3);
+   if(Math.hypot(y-b,x-a)>12){
+    for(const delta of [-.48,.48])
+     line(x,y,x-8*Math.cos(angle+delta),y-8*Math.sin(angle+delta),inks[k],2.5);
+   }
+   ctx.fillStyle=inks[k];
+   ctx.fillText('XYZ'[k],x+12*Math.cos(angle),y+12*Math.sin(angle));
+  });
+ }
+ ctx.font='bold 12px monospace';ctx.textAlign='center';ctx.textBaseline='middle';
+ for(let i=-8;i<=8;i++){
+  const k=i/4, color=i===0?'#58748e':i%4?'#23374e':'#344e67';
+  segment([k,0,-2],[k,0,2],color);
+  segment([-2,0,k],[2,0,k],color);
+ }
+ frame([0,0,0],basis,.32);
+ const [ox,oy]=project([0,0,0]);
+ ctx.fillStyle='#b8cadc';ctx.fillText('O',ox,oy+12);
+ for(const i of [0,1,2]){
+  paths[i].forEach(({p},j,path)=>{
+   if(!j)return;
+   ctx.globalAlpha=.85*j/path.length;
+   segment(path[j-1].p,p,colors[i],2.5);
+  });
+  ctx.globalAlpha=1;
+ }
+ const active=[0,1,2].filter(i=>poses[i]);
+ $('#focus').disabled=!active.length;
+ active.sort((i,j)=>project(poses[i])[2]-project(poses[j])[2]);
+ for(const i of active){
+  const p=poses[i],dirs=axes(p),[x,y]=project(p);
+  const foot=[p[0],0,p[2]];
+  ctx.setLineDash([4,5]);segment(foot,p,colors[i]);ctx.setLineDash([]);
+  const [fx,fy]=project(foot);
+  ctx.strokeStyle=colors[i];ctx.beginPath();ctx.ellipse(fx,fy,6,2.5,0,0,7);ctx.stroke();
+  if(!headMode || i!==2)frame(p,dirs,.22);
+  ctx.fillStyle=colors[i];ctx.beginPath();ctx.arc(x,y,6,0,7);ctx.fill();
+  ctx.fillRect(x-11,y-35,22,18);ctx.fillStyle='#101e31';ctx.fillText('LRH'[i],x,y-26);
+ }
+ if(!active.length){
+  ctx.fillStyle='#dce8f5';ctx.font='15px system-ui';
+  ctx.fillText(source?(headMode?'헤드셋 추적 대기 중':'컨트롤러를 움직여 주세요'):'자세 데이터 대기 중',w/2,h*.32);
+ }
+ $('#axis').textContent='격자 0.25 m · 축 0.22 m · 드래그 회전 / 휠 확대';
+}
+
+function draw(now){
+ const f=latest?.frame, age=(latest?.age??0)+(now-seen)/1000;
+ const reason={
+   paused:'VR 일시정지 · 헤드셋을 착용하고 메뉴를 닫으세요',
+   ended:'VR 종료 · Quest에서 Start VR tracking을 누르세요',
+   resuming:'VR 프레임 대기 중',
+   error:'WebXR 추적 오류 · VR을 다시 시작하세요'
+ }[latest?.state];
+ const live=f && !reason && age<1;
+ if(!live || lastFrame && (lastFrame.session!==f.session || lastFrame.source!==f.source || f.id<lastFrame.id))reset();
+ updateRate(now,live);
+ const fresh=live && lastFrame?.id!==f.id;
+ const poses=displayPoses(live?f:null);
+ if(fresh || !live){
+  $('#state').className=live?'live':'';
+  $('#state').textContent=!online?(stream.readyState===1?'연결 중':'서버 연결 대기'):reason?reason:!f?'Quest 입력 대기':!live?'새 프레임 대기 · 마지막 수신 '+Math.floor(age)+'초 전':headMode&&!f.head?'헤드셋 추적 대기':poses.some(Boolean)?'● 실시간 수신':'추적 대기';
+  $('#source').textContent=live?(f.source==='Unity'?'직접 UDP':'WebRTC UDP')+' · #'+f.seq+' · 누락 '+f.gaps:f?f.source+' · 입력 대기':'입력 대기';
+
+  cards.forEach((card,i)=>{
+   const p=poses[i];
+   card.querySelector('span').textContent=live?(headMode&&!f.head?'헤드셋 대기':headMode&&i===2?'기준 원점':p?'추적 중':'추적 없음'):'대기';
+   card.querySelectorAll('b').forEach((b,j)=>b.textContent=p?p[j].toFixed(j<3?3:4):'—');
+   if(p)paths[i].push({p,now});else paths[i].length=0;
+  });
+  lastFrame=live?f:null;
+ }
+ const w=canvas.clientWidth,h=canvas.clientHeight,d=devicePixelRatio;
+ if(w<100||h<100){requestAnimationFrame(draw);return}
+ if(canvas.width!==Math.round(w*d)||canvas.height!==Math.round(h*d)){
+  canvas.width=Math.round(w*d);canvas.height=Math.round(h*d);ctx.setTransform(d,0,0,d,0,0)
+ }
+ ctx.clearRect(0,0,w,h);
+ const span=Number($('#trail').value)*1000;
+
+ for(const path of paths){
+  while(path.length && now-path[0].now>span)path.shift();
+ }
+ if(view===0){
+  space(w,h,poses,live?f.source:null);
+  requestAnimationFrame(draw);return;
+ }
+ const [a,b]=[[0,1],[0,2],[2,1]][view-1];
+ let scale=Math.min(w/2.5,h/2.6), cy=b===1 && !headMode ? 0.8 : 0;
+ for(const p of [...poses,...paths.flat().map(v=>v.p)])if(p)
+  scale=Math.min(scale,(w/2-44)/(Math.abs(p[a])+.01),(h/2-44)/(Math.abs(p[b]-cy)+.01));
+ const X=v=>w/2+v*scale,Y=v=>h/2-(v-cy)*scale;
+ let step=.25;while(step*scale<24 && step<10000)step*=2;
+ $('#axis').textContent='→ +'+ 'XYZ'[a]+'   ↑ +'+ 'XYZ'[b]+'　한 칸 '+step+' m';
+ for(let x=X(0)% (step*scale);x<w;x+=step*scale)line(x,0,x,h,'#203248');
+ for(let y=Y(0)% (step*scale);y<h;y+=step*scale)line(0,y,w,y,'#203248');
+ line(X(0),0,X(0),h,'#50627a');line(0,Y(0),w,Y(0),'#50627a');
+ ctx.font='bold 14px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';
+ if(!poses.some(Boolean)){
+  ctx.fillStyle='#c9d8e9';ctx.fillText(live?(headMode?'헤드셋 추적 대기 중':'컨트롤러를 움직여 주세요'):'자세 데이터 대기 중',w/2,h/2)
+ }
+ poses.forEach((p,i)=>{
+  if(!p)return;
+  paths[i].forEach(({p},j,path)=>{
+   if(!j)return;const prev=path[j-1].p;
+   ctx.globalAlpha=j/path.length;line(X(prev[a]),Y(prev[b]),X(p[a]),Y(p[b]),colors[i],3)
+  });
+  ctx.globalAlpha=1;
+  const x=X(p[a]),y=Y(p[b]);
+  axes(p).forEach((v,k)=>line(x,y,x+36*v[a],y-36*v[b],['#ff8181','#81e29c','#76aaff'][k],3));
+  ctx.beginPath();ctx.arc(x,y,13,0,Math.PI*2);ctx.fillStyle=colors[i];ctx.fill();
+  ctx.fillStyle='#101e31';ctx.fillText('LRH'[i],x,y);
+ });
+ requestAnimationFrame(draw)
+}
+requestAnimationFrame(draw)
+</script>
+</html>

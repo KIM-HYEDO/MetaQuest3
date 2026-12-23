@@ -1,0 +1,5 @@
+local.jks
+local.pass
+build/
+.tools/
+*.idsig

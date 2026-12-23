@@ -1,0 +1,23 @@
+# Signing and local settings
+*.jks
+*.keystore
+*.pass
+*.pem
+*.key
+.env*
+local.properties
+# Generated files and dependencies
+*.apk
+*.idsig
+build/
+.tools/
+.deps/
+.rtc/
+.venv/
+__pycache__/
+*.pyc
+Library/
+Temp/
+Logs/
+UserSettings/
+*.log
