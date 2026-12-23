@@ -14,6 +14,7 @@ import socket
 
 ROOT = Path(__file__).resolve().parent
 parts = ('left', 'right', 'head')
+bridge = None
 lock = Lock()
 history = deque(maxlen=1024)
 xr = dict(state=None, stamp=0, at=0)
@@ -60,6 +61,8 @@ class PoseInput:
                 history.clear()
             p['id'] = seq
             history.append(dict(p, at=time.monotonic()))
+        if bridge is not None:
+            bridge.submit(p)
         if not args.quiet:
             print(json.dumps(p), flush=True)
         return True
@@ -214,7 +217,8 @@ class Monitor(Page):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--quiet', action='store_true', help='Hide JSON output')
-    parser.add_argument('--udp-only', action='store_true', help='Unity raw UDP only')
+    parser.add_argument('--udp-only', action='store_true', help='Direct UDP only (native or Unity)')
+    parser.add_argument('--ros2', action='store_true', help='Publish tracked poses to ROS 2')
     args = parser.parse_args()
     with ThreadingHTTPServer(('127.0.0.1', 8765), Monitor) as dashboard, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.bind(('', 17000))
@@ -227,9 +231,19 @@ if __name__ == '__main__':
             Thread(target=loop.run_forever, daemon=True).start()
             Thread(target=web.serve_forever, daemon=True).start()
             print('Quest WebRTC / UDP  http://192.168.0.106:8000/')
+        if args.ros2:
+            try:
+                from ros2_bridge import PoseBridge
+                bridge = PoseBridge()
+            except ImportError as exc:
+                parser.error(f'{exc}. Source ROS 2 with rclpy and geometry_msgs or omit --ros2.')
+            print('ROS 2: /quest/{left,right,head}/pose (quest_world)', flush=True)
         Thread(target=udp_loop, args=(udp,), daemon=True).start()
         print('Unity UDP 17000  |  PC  http://127.0.0.1:8765/', flush=True)
         try:
             dashboard.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            if bridge is not None:
+                bridge.close()

@@ -72,3 +72,20 @@ Use Unity 6.0 with Android Build Support, Android SDK/NDK, and OpenJDK. Enable D
 7. Save the scene, add it to Build Profiles, build the APK, and install it on the Quest. Start the direct UDP receiver and launch the app.
 
 The Unity app requests 120 FPS. Actual sampling depends on the runtime and app performance. `Screen.sleepTimeout` discourages inactivity sleep, but removing the headset can still pause tracking. The Unity build has not been verified in this workspace because Unity and Android Build Support were unavailable.
+
+## ROS 2 topics and coordinates
+
+Use the [ROS 2 startup commands](../README.md#optional-ros-2-publishing) to enable the publisher inside the receiver. Only the PC needs ROS 2. The bridge uses the system Python packages `rclpy` and `geometry_msgs`. It requires no custom message build or colcon workspace. On a new Ubuntu 24.04 PC, follow the [Jazzy deb installation guide](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html) to configure the ROS repository. The ROS-Base installation is sufficient with `ros-jazzy-geometry-msgs` installed.
+
+The node `quest_pose_bridge` publishes `geometry_msgs/msg/PoseStamped` on three topics.
+
+| Topic | Tracked object |
+|---|---|
+| `/quest/left/pose` | Left controller grip |
+| `/quest/right/pose` | Right controller grip |
+| `/quest/head/pose` | Headset (QPS2 only) |
+
+- **Frame.** All messages use `quest_world`, the sender's local tracking origin expressed in [REP 103](https://www.ros.org/reps/rep-0103.html) axes (X forward, Y left, Z up). The bridge applies the basis change to both position and orientation. Direct UDP positions map to `(z, -x, y)`, and WebXR positions map to `(-z, -x, y)`. Positions use meters and orientations use normalized XYZW quaternions. The dashboard's Head view has no effect on these topics. No robot-base calibration or TF transform is provided.
+- **Time.** All valid poses from one frame share the PC ROS clock timestamp taken when the receiver accepts the frame. The timestamp does not measure the original sensor capture time.
+- **Delivery.** Use a best-effort subscriber. The publisher keeps one sample per topic and retains only the latest pending frame if publishing falls behind. Check the observed subscriber rate with `ros2 topic hz`.
+- **Tracking loss.** An unavailable pose produces no message for that device. Check timestamp freshness in subscribers and discard stale poses. The receiver never repeats the last pose to fill a gap.

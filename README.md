@@ -96,3 +96,23 @@ Press **B** on the right controller to exit. Reconnect USB and run `./quest.sh r
 For later sessions, restart the receiver from step 3 and launch the installed app from the Quest library. To request the wear detection override again, use `./quest.sh start` with ADB connected. Open the same dashboard URL.
 
 **Changed Wi-Fi or PC address?** Repeat step 2. If the destination IP changed, rerun `bash build.sh` with the new IP and repeat step 5. You can reuse the downloaded tools and the existing checkout on the same PC.
+
+## Optional ROS 2 publishing
+
+The dashboard and direct UDP receiver work without ROS. To publish poses on a ROS 2 PC, stop the existing receiver first. On Ubuntu 24.04 with [ROS 2 Jazzy](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html) installed, run the following commands. The Quest APK stays the same.
+
+```bash
+cd ~/MetaQuest3
+source /opt/ros/jazzy/setup.bash
+/usr/bin/python3 QuestPoseApp/pc_receiver.py --udp-only --quiet --ros2
+```
+
+Open the [same dashboard](http://127.0.0.1:8765/). In a second terminal, check the headset topic while tracking is active.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+ros2 topic echo /quest/head/pose --qos-reliability best_effort --once
+ros2 topic hz /quest/head/pose
+```
+
+See [ROS 2 topics and coordinates](QuestPoseApp/README.md#ros-2-topics-and-coordinates) for the controller topics, coordinate conversion, and tracking loss behavior.
