@@ -5,6 +5,8 @@ Stream headset and controller poses from a Meta Quest 3 to a PC over UDP. The na
 - [QuestNative](QuestNative/README.md) covers the C++ OpenXR app, build tools, installation, and troubleshooting.
 - [QuestPoseApp](QuestPoseApp/README.md) covers the Python receiver, dashboard, packet formats, and optional WebXR and Unity senders.
 
+**[Download QuestPose.apk for Quest 3 (v1.4)](https://github.com/KIM-HYEDO/MetaQuest3/releases/download/v1.4/QuestPose.apk)** · [Release notes](https://github.com/KIM-HYEDO/MetaQuest3/releases/tag/v1.4) · [Install the APK](#4-download-the-signed-apk)
+
 ## Quick Start Guide
 
 This guide takes you from a new Ubuntu x86-64 PC and a new Wi-Fi network to a live 3D view. You need a Quest 3 with Developer Mode enabled, a USB data cable for installation, and internet access for the initial downloads.
@@ -36,20 +38,19 @@ Leave this terminal running. The startup line shows `UDP 17000`, `Discovery on`,
 
 If you see `Address already in use`, check whether the receiver is already running. Use the existing dashboard or stop the old receiver before starting another one.
 
-### 4. Build the auto-discovery APK once
+### 4. Download the signed APK
 
-Open **Terminal 2**. If you are updating an app installed from another PC, securely copy the original `local.jks` and `local.pass` into `~/MetaQuest3/QuestNative/` **before the first build**. A fresh build generates a new signing key if none exists. Android will reject an update signed with a different key. Keep these files private and backed up.
-
-Run the build script without an IP argument to enable automatic discovery.
+Open **Terminal 2**. The prebuilt APK includes automatic PC discovery. You only need ADB and the download tools for this step. Run the following commands in the same terminal. The final command should print `QuestPose.apk: OK`.
 
 ```bash
-sudo apt install -y adb unzip openssl openjdk-17-jdk
-cd ~/MetaQuest3/QuestNative
-python3 setup.py
-bash build.sh
+sudo apt install -y adb curl
+mkdir -p ~/Downloads/QuestPose-v1.4
+cd ~/Downloads/QuestPose-v1.4
+curl -fL -o QuestPose.apk https://github.com/KIM-HYEDO/MetaQuest3/releases/download/v1.4/QuestPose.apk
+echo "0c4f4e06d37c80f6595a488540146ce84364b5a411b314cf84de199c9173a10d  QuestPose.apk" | sha256sum -c -
 ```
 
-The setup script downloads the Android and OpenXR tools. Check that the final build line shows `QuestPose.apk` followed by `AUTO DISCOVERY UDP 17000`.
+If verification fails, stop and download the APK again from the [v1.4 release](https://github.com/KIM-HYEDO/MetaQuest3/releases/tag/v1.4). If you prefer to compile the app, follow the [source build instructions](QuestNative/README.md#build-the-apk).
 
 ### 5. Install and launch the app on Quest
 
@@ -62,10 +63,13 @@ adb devices
 Continue when the headset serial number is followed by `device`. If it says `unauthorized`, accept the prompt inside the headset and run the command again. If the list is empty, check Developer Mode and the USB cable.
 
 ```bash
-./quest.sh install
+adb install -r QuestPose.apk
+adb shell am start -W -n lab.vgi.questpose/android.app.NativeActivity
 ```
 
-This installs and starts the app. Version 1.2 and later request a device-wide wear detection override on launch and resume. The installation script also checks the headset power state. You can disconnect USB after installation. Keep the app in focus and move both controllers to wake them.
+Check for `Success` after installation and `Status: ok` after launch. If Android reports `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, the installed app uses a different signing key. Use an update signed with the original key, or back up any needed app data before uninstalling the previous build. Uninstalling deletes its local data.
+
+Quest Pose UDP requests a device-wide wear detection override on launch and resume. You can disconnect USB after installation. Keep the app in focus and move both controllers to wake them.
 
 ### 6. Open the 3D dashboard on the PC
 
