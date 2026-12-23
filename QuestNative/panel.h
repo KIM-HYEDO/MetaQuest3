@@ -61,7 +61,7 @@ struct Panel {
         quad.subImage.imageRect.extent={W,H};
     }
 
-    void update(const Packet &p, double hz, double leftHz, double rightHz, double headHz, bool ok){
+    void update(const Packet &p, double hz, double leftHz, double rightHz, double headHz, bool ok, const ReceiverLink& link){
         if(p.time<next) return;
         next=p.time+.1;
         std::fill(pixels.begin(),pixels.end(),0xff211408u);
@@ -70,7 +70,7 @@ struct Panel {
         if(hz<0) strcpy(line,"TX -- HZ");
         else snprintf(line,sizeof(line),"TX %.2f HZ",hz);
         text(470,36,line,0xffd9e1fb);
-        text(36,99,DEST_IP " : 17000",0xffdfba98,3);
+        text(36,99,link.label,0xffdfba98,3);
         text(36,148,"METERS     X       Y       Z",0xffdfba98);
         for(int i=0;i<3;i++){
             auto v=p.hand[i];
@@ -83,7 +83,7 @@ struct Panel {
             snprintf(line,sizeof(line),"L %.1f HZ   R %.1f HZ   H %.1f HZ",leftHz,rightHz,headHz);
             text(36,306,line,0xffdfba98,3);
         }
-        text(36,350,ok?"UDP TX":"UDP SEND ERROR",ok?0xffabed77:0xff7777ff);
+        text(36,350,!link.connected?"WAITING":ok?"UDP TX":"UDP SEND ERROR",ok?0xffabed77:0xff7777ff);
         text(380,350,"HOLD Y AND B 2S / EXIT",0xffffffff,3);
         uint32_t index;
         XR(xrAcquireSwapchainImage(swap,nullptr,&index));

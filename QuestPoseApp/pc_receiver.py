@@ -99,11 +99,23 @@ class PoseInput:
         return True
 
 
-def udp_loop(sock):
+def handle_datagram(sock, poses, packet, address, discovery=True):
+    if len(packet) == 16 and packet.startswith(b'QPSFIND1'):
+        if discovery:
+            try:
+                sock.sendto(b'QPSOFFER' + packet[8:], address)
+            except OSError:
+                # A disappearing peer must not terminate the pose receiver.
+                pass
+        return
+    poses.push(packet)
+
+
+def udp_loop(sock, discovery=True):
     poses = PoseInput('Unity')
     while True:
-        packet, _ = sock.recvfrom(WIRE[b'QPS3'].size + 1)
-        poses.push(packet)
+        packet, address = sock.recvfrom(WIRE[b'QPS3'].size + 1)
+        handle_datagram(sock, poses, packet, address, discovery)
 
 
 async def answer(offer):
@@ -250,6 +262,7 @@ if __name__ == '__main__':
     parser.add_argument('--quiet', action='store_true', help='Hide JSON output')
     parser.add_argument('--udp-only', action='store_true', help='Direct UDP only (native or Unity)')
     parser.add_argument('--ros2', action='store_true', help='Publish tracked poses to ROS 2')
+    parser.add_argument('--no-discovery', action='store_true', help='Ignore discovery probes and accept direct packets only')
     args = parser.parse_args()
     with ThreadingHTTPServer(('127.0.0.1', 8765), Monitor) as dashboard, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.bind(('', 17000))
@@ -269,8 +282,9 @@ if __name__ == '__main__':
             except ImportError as exc:
                 parser.error(f'{exc}. Source ROS 2 with rclpy, geometry_msgs and sensor_msgs or omit --ros2.')
             print('ROS 2: /quest/{left,right,head}/pose (quest_world), /quest/{left,right}/joy', flush=True)
-        Thread(target=udp_loop, args=(udp,), daemon=True).start()
-        print('Unity UDP 17000  |  PC  http://127.0.0.1:8765/', flush=True)
+        Thread(target=udp_loop, args=(udp, not args.no_discovery), daemon=True).start()
+        mode = 'off' if args.no_discovery else 'on'
+        print(f'UDP 17000  |  Discovery {mode}  |  PC  http://127.0.0.1:8765/', flush=True)
         try:
             dashboard.serve_forever()
         except KeyboardInterrupt:

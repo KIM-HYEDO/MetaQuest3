@@ -10,7 +10,11 @@ From the `QuestPoseApp` directory, start the receiver with Python 3. No third-pa
 python3 pc_receiver.py --udp-only --quiet
 ```
 
-Send packets to the PC's LAN IPv4 address on UDP port 17000. Open the [dashboard](http://127.0.0.1:8765/) on the PC. Omit `--quiet` to print decoded JSON frames. Stop the receiver with Ctrl+C before switching modes.
+The receiver listens on UDP 17000. Native 1.4 finds it automatically on a trusted local IPv4 network. Use [one discoverable receiver](../QuestNative/README.md#automatic-discovery) and one sender per network segment. To opt out, add `--no-discovery`. Direct packets from older or fixed-IP senders still work.
+
+The same socket answers each 16-byte `QPSFIND1` probe with `QPSOFFER` followed by the same eight request bytes. Discovery traffic never enters pose history, receive rates, or ROS topics. This request ID correlates replies and provides no peer authentication.
+
+Open the [dashboard](http://127.0.0.1:8765/) on the PC. Omit `--quiet` to print decoded JSON frames. Stop the receiver with Ctrl+C before switching modes.
 
 ## WebXR over WebRTC
 
@@ -44,7 +48,7 @@ Each frame occupies one UDP datagram or one binary WebRTC message. Both formats 
 |---|---|---:|---|
 | QPS1 | Unity | 96 | `<4sIQQdd14f` |
 | QPS2 | Native 1.1–1.2 and WebXR | 124 | `<4sIQQdd21f` |
-| QPS3 | Native 1.3 | 172 | `<4sIQQdd21f4fII4fII` |
+| QPS3 | Native 1.3+ | 172 | `<4sIQQdd21f4fII4fII` |
 
 | Byte offset | Type | Field |
 |---:|---|---|

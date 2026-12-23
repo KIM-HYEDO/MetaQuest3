@@ -7,8 +7,10 @@ ndk="$tools/android-ndk-r27d"
 bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 glue="$ndk/sources/android/native_app_glue"
 xr="$tools/xr"
-ip=${1:-192.168.0.106}
-python3 -c 'import ipaddress,sys;ipaddress.IPv4Address(sys.argv[1])' "$ip"
+ip=${1:-}
+if [[ -n "$ip" ]]; then
+  python3 -c 'import ipaddress,sys;ipaddress.IPv4Address(sys.argv[1])' "$ip"
+fi
 mkdir -p build/lib/arm64-v8a
 "$bin/aarch64-linux-android29-clang" -O2 -fPIC -c "$glue/android_native_app_glue.c" -o build/glue.o
 "$bin/aarch64-linux-android29-clang++" -std=c++17 -Wall -O2 -fPIC -shared -static-libstdc++ \
@@ -37,4 +39,4 @@ fi
 "$bt/apksigner" sign --ks local.jks --ks-pass file:local.pass --ks-key-alias questpose \
   --out QuestPose.apk build/aligned.apk
 chmod 644 QuestPose.apk
-echo "QuestPose.apk -> $ip UDP 17000"
+echo "QuestPose.apk -> ${ip:-AUTO DISCOVERY} UDP 17000"

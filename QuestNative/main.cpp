@@ -20,7 +20,7 @@
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO,"QuestPose",__VA_ARGS__)
 #define XR(call) do { XrResult rc=(call); if(XR_FAILED(rc)){ LOG("%s failed %d",#call,rc); throw std::runtime_error(#call); } }while(0)
 #ifndef DEST_IP
-#define DEST_IP "192.168.0.106"
+#define DEST_IP ""
 #endif
 
 struct Controls {
@@ -38,6 +38,7 @@ struct Packet {
 // Exclude the ARM64 alignment padding after the final input mask.
 constexpr size_t wireSize=offsetof(Packet,controls)+sizeof(Packet::controls);
 static_assert(wireSize==172 && offsetof(Packet,controls)==124 && offsetof(Packet,hand)==40);
+#include "discovery.h"
 #include "panel.h"
 
 using Clock=std::chrono::steady_clock;
@@ -56,8 +57,7 @@ struct App {
     EGLDisplay display=EGL_NO_DISPLAY;
     EGLContext context=EGL_NO_CONTEXT;
     EGLSurface surface=EGL_NO_SURFACE;
-    int sock=-1;
-    sockaddr_in target{};
+    ReceiverLink link;
     Panel panel;
     Packet packet;
     Clock::time_point start=Clock::now();
@@ -113,11 +113,6 @@ struct App {
         ri.referenceSpaceType=XR_REFERENCE_SPACE_TYPE_LOCAL;
         XR(xrCreateReferenceSpace(session,&ri,&base));
         panel.init(session,viewer);
-        sock=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,0);
-        target.sin_family=AF_INET;
-        target.sin_port=htons(17000);
-        if(sock<0 || inet_pton(AF_INET,DEST_IP,&target.sin_addr)!=1)
-            throw std::runtime_error("UDP setup");
         arc4random_buf(&packet.session,sizeof(packet.session));
         start=Clock::now();
     }
@@ -283,7 +278,14 @@ struct App {
         }
         packet.seq++;
         packet.time=elapsed();
-        sent=sendto(sock,&packet,wireSize,MSG_DONTWAIT,(sockaddr*)&target,sizeof(target))==wireSize;
+        const bool wasConnected=link.connected;
+        link.poll(packet.time);
+        if(wasConnected!=link.connected){
+            LOG("Receiver: %s",link.label);
+            samples.clear();
+            txHz=leftHz=rightHz=headHz=-1;
+        }
+        sent=link.transmit(&packet,wireSize);
         if(packet.controls[0].pressed & packet.controls[1].pressed & 2u){
             if(exitSince<0)exitSince=packet.time;
             if(packet.time-exitSince>=2){xrRequestExitSession(session);quit=true;}
@@ -320,13 +322,12 @@ struct App {
         end.environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
         auto layer=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&panel.quad);
         if(fs.shouldRender && state==XR_SESSION_STATE_FOCUSED && !quit && packet.seq){
-            panel.update(packet,txHz,leftHz,rightHz,headHz,sent);
+            panel.update(packet,txHz,leftHz,rightHz,headHz,sent,link);
             end.layerCount=1; end.layers=&layer;
         }
         XR(xrEndFrame(session,&end));
     }
     ~App(){
-        if(sock>=0)close(sock);
         if(session)xrDestroySession(session);
         if(instance)xrDestroyInstance(instance);
         if(display!=EGL_NO_DISPLAY){
