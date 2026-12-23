@@ -84,7 +84,7 @@ struct Panel {
             text(36,306,line,0xffdfba98,3);
         }
         text(36,350,ok?"UDP TX":"UDP SEND ERROR",ok?0xffabed77:0xff7777ff);
-        text(500,342,"B / EXIT",0xffffffff);
+        text(380,350,"HOLD Y AND B 2S / EXIT",0xffffffff,3);
         uint32_t index;
         XR(xrAcquireSwapchainImage(swap,nullptr,&index));
         XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};

@@ -21,7 +21,29 @@ xr = dict(state=None, stamp=0, at=0)
 errors = (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError)
 
 
-WIRE = {b'QPS1': struct.Struct('<4sIQQdd14f'), b'QPS2': struct.Struct('<4sIQQdd21f')}
+WIRE = {b'QPS1': struct.Struct('<4sIQQdd14f'), b'QPS2': struct.Struct('<4sIQQdd21f'),
+        b'QPS3': struct.Struct('<4sIQQdd21f4fII4fII')}
+
+
+def decode_controls(block, hand):
+    x, y, trigger, squeeze, down, active = block
+    if (active & ~0xfff or down & ~0x1ff or down & ~active or
+            (hand == 'right' and active & 8) or
+            not (-1 <= x <= 1 and -1 <= y <= 1 and 0 <= trigger <= 1 and 0 <= squeeze <= 1)):
+        raise ValueError('Invalid controller input')
+    if not active:
+        return None
+    first, second = ('x', 'y') if hand == 'left' else ('a', 'b')
+    names = (first, second, 'stick_click', 'menu', first+'_touch', second+'_touch',
+             'stick_touch', 'trigger_touch', 'thumbrest_touch')
+    buttons = {name: int(bool(down & (1 << i))) if active & (1 << i) else None
+               for i, name in enumerate(names)}
+    axes = [x if active & 512 else None, y if active & 512 else None,
+            trigger if active & 1024 else None, squeeze if active & 2048 else None]
+    for key, value in zip(('trigger_pressed', 'grip_pressed'), axes[2:]):
+        buttons[key] = None if value is None else int(value >= 0.5)
+    return dict(stick_x=axes[0], stick_y=axes[1], trigger=axes[2], grip=axes[3], buttons=buttons)
+
 
 
 class PoseInput:
@@ -40,6 +62,13 @@ class PoseInput:
             return False
         if not all(math.isfinite(x) for x in (t, stamp, *values)) or max(map(abs, values)) >= 10000:
             return False
+        controls = {}
+        if magic == b'QPS3':
+            try:
+                controls = {'left': decode_controls(values[21:27], 'left'),
+                            'right': decode_controls(values[27:33], 'right')}
+            except ValueError:
+                return False
         if session != self.session:
             if self.session is not None:
                 self.retired.append(self.session)
@@ -52,6 +81,8 @@ class PoseInput:
         p = dict(source=self.source, seq=seq, session=str(session), gaps=self.gaps, t=t,
                  left=values[:7] if flags & 1 else None, right=values[7:14] if flags & 2 else None,
                  head=values[14:21] if flags & 4 else None)
+        if controls:
+            p['controls'] = controls
         with lock:
             if self.source == 'WebXR':
                 if stamp <= xr['stamp']:
@@ -71,7 +102,7 @@ class PoseInput:
 def udp_loop(sock):
     poses = PoseInput('Unity')
     while True:
-        packet, _ = sock.recvfrom(WIRE[b'QPS2'].size + 1)
+        packet, _ = sock.recvfrom(WIRE[b'QPS3'].size + 1)
         poses.push(packet)
 
 
@@ -236,8 +267,8 @@ if __name__ == '__main__':
                 from ros2_bridge import PoseBridge
                 bridge = PoseBridge()
             except ImportError as exc:
-                parser.error(f'{exc}. Source ROS 2 with rclpy and geometry_msgs or omit --ros2.')
-            print('ROS 2: /quest/{left,right,head}/pose (quest_world)', flush=True)
+                parser.error(f'{exc}. Source ROS 2 with rclpy, geometry_msgs and sensor_msgs or omit --ros2.')
+            print('ROS 2: /quest/{left,right,head}/pose (quest_world), /quest/{left,right}/joy', flush=True)
         Thread(target=udp_loop, args=(udp,), daemon=True).start()
         print('Unity UDP 17000  |  PC  http://127.0.0.1:8765/', flush=True)
         try:

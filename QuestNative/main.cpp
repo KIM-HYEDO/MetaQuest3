@@ -23,16 +23,21 @@
 #define DEST_IP "192.168.0.106"
 #endif
 
+struct Controls {
+    float stickX,stickY,trigger,squeeze;
+    uint32_t pressed,available;
+};
 struct Packet {
-    char magic[4]={'Q','P','S','2'};
+    char magic[4]={'Q','P','S','3'};
     uint32_t flags=0;
     uint64_t session=0, seq=0;
     double time=0, reserved=0;
     float hand[3][7]{};
+    Controls controls[2]{};
 };
-// Exclude the ARM64 alignment padding after the final float.
-constexpr size_t wireSize=offsetof(Packet,hand)+sizeof(Packet::hand);
-static_assert(wireSize==124 && offsetof(Packet,hand)==40);
+// Exclude the ARM64 alignment padding after the final input mask.
+constexpr size_t wireSize=offsetof(Packet,controls)+sizeof(Packet::controls);
+static_assert(wireSize==172 && offsetof(Packet,controls)==124 && offsetof(Packet,hand)==40);
 #include "panel.h"
 
 using Clock=std::chrono::steady_clock;
@@ -44,7 +49,8 @@ struct App {
     XrSessionState state=XR_SESSION_STATE_UNKNOWN;
     XrSpace base{},viewer{},grips[2]{};
     XrActionSet actions{};
-    XrAction grip{},exitAction{};
+    XrAction grip{},inputs[12]{};
+    double exitSince=-1;
     XrPath hands[2]{};
     bool running=false,quit=false,refresh=false;
     EGLDisplay display=EGL_NO_DISPLAY;
@@ -147,17 +153,29 @@ struct App {
         ac.countSubactionPaths=2; ac.subactionPaths=hands;
         strcpy(ac.actionName,"grip"); strcpy(ac.localizedActionName,"Grip");
         XR(xrCreateAction(actions,&ac,&grip));
-        ac.actionType=XR_ACTION_TYPE_BOOLEAN_INPUT;
-        ac.countSubactionPaths=0; ac.subactionPaths=nullptr;
-        strcpy(ac.actionName,"exit"); strcpy(ac.localizedActionName,"Exit");
-        XR(xrCreateAction(actions,&ac,&exitAction));
-        XrActionSuggestedBinding buttons[]={
-            {grip,path("/user/hand/left/input/grip/pose")},
-            {grip,path("/user/hand/right/input/grip/pose")},
-            {exitAction,path("/user/hand/right/input/b/click")}};
+        std::vector<XrActionSuggestedBinding> buttons;
+        const char* names[]={"primary","secondary","stick_click","menu","primary_touch",
+            "secondary_touch","stick_touch","trigger_touch","rest_touch","stick","trigger","squeeze"};
+        const char* left[]={"x/click","y/click","thumbstick/click","menu/click","x/touch",
+            "y/touch","thumbstick/touch","trigger/touch","thumbrest/touch","thumbstick","trigger/value","squeeze/value"};
+        const char* right[]={"a/click","b/click","thumbstick/click",nullptr,"a/touch",
+            "b/touch","thumbstick/touch","trigger/touch","thumbrest/touch","thumbstick","trigger/value","squeeze/value"};
+        for(int i=0;i<2;i++)
+            buttons.push_back({grip,path(i?"/user/hand/right/input/grip/pose":"/user/hand/left/input/grip/pose")});
+        for(int k=0;k<12;k++){
+            ac.actionType=k<9?XR_ACTION_TYPE_BOOLEAN_INPUT:k==9?XR_ACTION_TYPE_VECTOR2F_INPUT:XR_ACTION_TYPE_FLOAT_INPUT;
+            ac.countSubactionPaths=right[k]?2:1;
+            strcpy(ac.actionName,names[k]); strcpy(ac.localizedActionName,names[k]);
+            XR(xrCreateAction(actions,&ac,&inputs[k]));
+            for(unsigned i=0;i<ac.countSubactionPaths;i++){
+                char key[128];
+                snprintf(key,sizeof(key),"/user/hand/%s/input/%s",i?"right":"left",i?right[k]:left[k]);
+                buttons.push_back({inputs[k],path(key)});
+            }
+        }
         XrInteractionProfileSuggestedBinding profile{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
         profile.interactionProfile=path("/interaction_profiles/oculus/touch_controller");
-        profile.suggestedBindings=buttons; profile.countSuggestedBindings=3;
+        profile.suggestedBindings=buttons.data(); profile.countSuggestedBindings=buttons.size();
         XR(xrSuggestInteractionProfileBindings(instance,&profile));
         XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
         attach.countActionSets=1; attach.actionSets=&actions;
@@ -195,6 +213,7 @@ struct App {
                     XR(xrBeginSession(session,&info));
                     running=true;
                 }else if(state==XR_SESSION_STATE_FOCUSED){
+                    exitSince=-1;
                     requestRate();
                     samples.clear(); txHz=leftHz=rightHz=headHz=-1; panel.next=0;
                 }else if(state==XR_SESSION_STATE_STOPPING){
@@ -213,13 +232,29 @@ struct App {
         auto result=xrSyncActions(session,&sync);
         if(result!=XR_SUCCESS)return;
         XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
-        gi.action=exitAction;
-        XrActionStateBoolean button{XR_TYPE_ACTION_STATE_BOOLEAN};
-        XR(xrGetActionStateBoolean(session,&gi,&button));
-        if(button.isActive && button.changedSinceLastSync && button.currentState){
-            xrRequestExitSession(session);
-            quit=true;
-            return;
+        // Input validity is independent of optical grip tracking.
+        for(int i=0;i<2;i++){
+            Controls& c=packet.controls[i];
+            c={};
+            gi.subactionPath=hands[i];
+            for(int k=0;k<12;k++){
+                if(i==1 && k==3)continue;
+                gi.action=inputs[k];
+                if(k<9){
+                    XrActionStateBoolean v{XR_TYPE_ACTION_STATE_BOOLEAN};
+                    if(xrGetActionStateBoolean(session,&gi,&v)!=XR_SUCCESS || !v.isActive)continue;
+                    if(v.currentState)c.pressed|=1u<<k;
+                }else if(k==9){
+                    XrActionStateVector2f v{XR_TYPE_ACTION_STATE_VECTOR2F};
+                    if(xrGetActionStateVector2f(session,&gi,&v)!=XR_SUCCESS || !v.isActive)continue;
+                    c.stickX=v.currentState.x; c.stickY=v.currentState.y;
+                }else{
+                    XrActionStateFloat v{XR_TYPE_ACTION_STATE_FLOAT};
+                    if(xrGetActionStateFloat(session,&gi,&v)!=XR_SUCCESS || !v.isActive)continue;
+                    (k==10?c.trigger:c.squeeze)=v.currentState;
+                }
+                c.available|=1u<<k;
+            }
         }
         packet.flags=0;
         memset(packet.hand,0,sizeof(packet.hand));
@@ -249,6 +284,10 @@ struct App {
         packet.seq++;
         packet.time=elapsed();
         sent=sendto(sock,&packet,wireSize,MSG_DONTWAIT,(sockaddr*)&target,sizeof(target))==wireSize;
+        if(packet.controls[0].pressed & packet.controls[1].pressed & 2u){
+            if(exitSince<0)exitSince=packet.time;
+            if(packet.time-exitSince>=2){xrRequestExitSession(session);quit=true;}
+        }else exitSince=-1;
         // Count successful sends in (first, last], using the first timestamp as baseline.
         if(!samples.empty() && packet.time-samples.back().at>=1){
             samples.clear();
@@ -275,6 +314,7 @@ struct App {
         XR(xrWaitFrame(session,nullptr,&fs));
         XR(xrBeginFrame(session,nullptr));
         if(state==XR_SESSION_STATE_FOCUSED && fs.shouldRender)sample(fs.predictedDisplayTime);
+        else exitSince=-1;
         XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
         end.displayTime=fs.predictedDisplayTime;
         end.environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -304,10 +344,35 @@ static void pollAndroid(android_app* app,int delay){
     if(id>=0 && source)source->process(app,source);
 }
 
+// Horizon OS may ignore these broadcasts. A successful send only confirms dispatch.
+static bool requestWearState(JNIEnv* env, jobject activity, const char* action){
+    if(env->PushLocalFrame(8)<0){env->ExceptionClear();return false;}
+    auto intentClass=env->FindClass("android/content/Intent");
+    auto init=intentClass?env->GetMethodID(intentClass,"<init>","(Ljava/lang/String;)V"):nullptr;
+    auto name=init?env->NewStringUTF(action):nullptr;
+    auto intent=name?env->NewObject(intentClass,init,name):nullptr;
+    auto cls=intent?env->GetObjectClass(activity):nullptr;
+    auto send=cls?env->GetMethodID(cls,"sendBroadcast","(Landroid/content/Intent;)V"):nullptr;
+    if(send)env->CallVoidMethod(activity,send,intent);
+    bool ok=send&&!env->ExceptionCheck();
+    if(env->ExceptionCheck()){env->ExceptionDescribe();env->ExceptionClear();}
+    env->PopLocalFrame(nullptr);
+    return ok;
+}
+
+static void onActivityCommand(android_app* app, int32_t cmd){
+    if(cmd!=APP_CMD_RESUME)return;
+    auto env=static_cast<JNIEnv*>(app->userData);
+    bool sent=requestWearState(env,app->activity->clazz,"com.oculus.vrpowermanager.prox_close");
+    LOG("Wear override request dispatched: %d",sent);
+}
+
 void android_main(android_app* app){
     JNIEnv* env=nullptr;
     auto vm=app->activity->vm;
     vm->AttachCurrentThread(&env,nullptr);
+    app->userData=env;
+    app->onAppCmd=onActivityCommand;
     ANativeActivity_setWindowFlags(app->activity,AWINDOW_FLAG_KEEP_SCREEN_ON,0);
     try{
         App vr{app};
@@ -319,6 +384,9 @@ void android_main(android_app* app){
             if(vr.running&&!vr.quit)vr.frame();
         }
     }catch(const std::exception& e){LOG("Fatal: %s",e.what());}
+    app->onAppCmd=nullptr;
+    bool restored=requestWearState(env,app->activity->clazz,"com.oculus.vrpowermanager.automation_disable");
+    LOG("Wear restore request dispatched: %d",restored);
     if(!app->destroyRequested)ANativeActivity_finish(app->activity);
     while(!app->destroyRequested)pollAndroid(app,100);
     vm->DetachCurrentThread();

@@ -21,6 +21,7 @@ class PoseBridge:
     def __init__(self):
         import rclpy
         from geometry_msgs.msg import PoseStamped
+        from sensor_msgs.msg import Joy
         from rclpy.qos import QoSProfile, ReliabilityPolicy
         from rclpy.signals import SignalHandlerOptions
 
@@ -33,6 +34,9 @@ class PoseBridge:
             part: self.node.create_publisher(PoseStamped, f'/quest/{part}/pose', qos)
             for part in ('left', 'right', 'head')
         }
+        self.joy_type = Joy
+        self.joys = {hand: self.node.create_publisher(Joy, f'/quest/{hand}/joy', qos)
+                     for hand in ('left', 'right')}
         self.ready = Condition()
         self.pending = None
         self.stopped = False
@@ -65,6 +69,18 @@ class PoseBridge:
                 msg.header.stamp = stamp
                 p, q = msg.pose.position, msg.pose.orientation
                 p.x, p.y, p.z, q.x, q.y, q.z, q.w = pose
+                publisher.publish(msg)
+
+            for hand, publisher in self.joys.items():
+                controls = frame.get('controls', {}).get(hand)
+                if controls is None:
+                    continue
+                msg = self.joy_type()
+                msg.header.stamp = stamp
+                msg.header.frame_id = 'quest_' + hand
+                msg.axes = [float(controls[key] or 0.0) for key in ('stick_x', 'stick_y', 'trigger', 'grip')]
+                # Keep the same order as the decoder. Unavailable is distinct from released.
+                msg.buttons = [-1 if v is None else v for v in controls['buttons'].values()]
                 publisher.publish(msg)
 
     def close(self):

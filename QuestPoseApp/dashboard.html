@@ -21,6 +21,12 @@ p{font-size:13px;color:#5b6f82;margin:18px 0 5px}.values{display:flex;gap:5px}
 .values div{flex:1;background:#f3f6f9;padding:6px 3px;border-radius:8px;font:600 clamp(13px,1.12vw,15px) monospace}
 .values small{display:block;margin-bottom:5px}footer{color:#576b80;font-size:13px;line-height:1.8}
 @media(max-width:1140px){aside{grid-template-columns:1fr}section,article{padding:14px}button,select{font-size:13px;padding:8px}.values div{padding:6px}}
+.buttons{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.buttons i{font:600 13px system-ui;border-radius:7px;padding:5px 8px;background:#edf2f7;color:#41546b}
+.buttons i[data-value="1"]{background:#006957;color:white}
+.buttons i[data-value="-"]{background:transparent;color:#8494a5;outline:1px dashed #ccd4df}
+.buttons i[data-value="-"]::after{content:" —"}
+.inputs{font:600 13px monospace;font-variant-numeric:tabular-nums}
 </style>
 <main>
 <header><div><small>QUEST 03 / POSE</small><h1>Quest 모션 모니터</h1></div><div id="state">서버 연결 중</div></header>
@@ -44,6 +50,17 @@ const cards=hands.map((h,i)=>{
  const card=document.createElement('article');
  const fields=letters=>'<div class="values">'+[...letters].map(l=>'<div><small>'+l+'</small><b>—</b></div>').join('')+'</div>';
  card.innerHTML='<h2><strong><i style="color:'+colors[i]+'">●</i> '+(i===2?'헤드셋 H':i?'오른손 R':'왼손 L')+'</strong><span>대기</span></h2><p>위치 · m</p>'+fields('XYZ')+'<p>회전 · Quaternion</p>'+fields('XYZW');
+ if(i<2){
+  const [a,b]=i?['a','b']:['x','y'];
+  const labels={[a]:a.toUpperCase(),[b]:b.toUpperCase(),stick_click:'스틱',...(!i?{menu:'메뉴'}:{}),
+                trigger_pressed:'트리거',grip_pressed:'그립'};
+  const touch={[a+'_touch']:a.toUpperCase(),[b+'_touch']:b.toUpperCase(),stick_touch:'스틱',
+               trigger_touch:'트리거',thumbrest_touch:'엄지 받침'};
+  const chips=items=>'<div class="buttons">'+Object.entries(items).map(([key,label])=>
+   '<i data-key="'+key+'" data-value="-">'+label+'</i>').join('')+'</div>';
+  card.insertAdjacentHTML('beforeend','<p>스틱 X / Y · 트리거 · 그립</p><div class="inputs">—</div>'+
+    '<p>누름 · 트리거와 그립은 50% 이상</p>'+chips(labels)+'<p>터치</p>'+chips(touch));
+ }
  $('aside').append(card);return card;
 });
 let nextRate=0;
@@ -213,6 +230,16 @@ function draw(now){
    const p=poses[i];
    card.querySelector('span').textContent=live?(headMode&&!f.head?'헤드셋 대기':headMode&&i===2?'기준 원점':p?'추적 중':'추적 없음'):'대기';
    card.querySelectorAll('b').forEach((b,j)=>b.textContent=p?p[j].toFixed(j<3?3:4):'—');
+   if(i<2){
+    const c=live?f.controls?.[hands[i]]:null;
+    const fmt=v=>v==null?'—':v.toFixed(2);
+    card.querySelector('.inputs').textContent=c?
+     fmt(c.stick_x)+' / '+fmt(c.stick_y)+'  ·  '+fmt(c.trigger)+'  ·  '+fmt(c.grip):'입력 대기';
+    card.querySelectorAll('[data-key]').forEach(el=>{
+     const value=String(c?.buttons[el.dataset.key]??'-');
+     if(el.dataset.value!==value)el.dataset.value=value;
+    });
+   }
    if(p)paths[i].push({p,now});else paths[i].length=0;
   });
   lastFrame=live?f:null;

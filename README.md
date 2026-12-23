@@ -73,7 +73,7 @@ Continue when the headset serial number is followed by `device`. If it says `una
 ./quest.sh install
 ```
 
-This installs and starts the app. It also asks the headset to disable wear detection device-wide. You can disconnect USB after installation. Keep the app in focus and move both controllers to wake them.
+This installs and starts the app. Version 1.2 and later request a device-wide wear detection override on launch and resume. The installation script also checks the headset power state. You can disconnect USB after installation. Keep the app in focus and move both controllers to wake them.
 
 ### 6. Open the 3D dashboard on the PC
 
@@ -91,9 +91,9 @@ The receiver serves the dashboard automatically. The Quest runs the installed ap
 
 ### Stop and restart
 
-Press **B** on the right controller to exit. Reconnect USB and run `./quest.sh restore` from `~/MetaQuest3/QuestNative` to restore wear detection. Press **Ctrl+C** in Terminal 1 to stop the receiver.
+Hold **left Y and right B together for two seconds** to exit. A single B press is available to subscribers. The app requests normal wear detection on clean exit. If the app is killed or the override persists, reconnect USB and run `./quest.sh restore` from `~/MetaQuest3/QuestNative`. Press **Ctrl+C** in Terminal 1 to stop the receiver.
 
-For later sessions, restart the receiver from step 3 and launch the installed app from the Quest library. To request the wear detection override again, use `./quest.sh start` with ADB connected. Open the same dashboard URL.
+For later sessions, restart the receiver from step 3 and open **Quest Pose UDP** from the Quest library. After a reboot, opening the app requests the override again without USB. Keep the app in focus. If the headset still sleeps, see [wear detection and sleep](QuestNative/README.md#wear-detection-and-sleep). Open the same dashboard URL.
 
 **Changed Wi-Fi or PC address?** Repeat step 2. If the destination IP changed, rerun `bash build.sh` with the new IP and repeat step 5. You can reuse the downloaded tools and the existing checkout on the same PC.
 
@@ -116,3 +116,14 @@ ros2 topic hz /quest/head/pose
 ```
 
 See [ROS 2 topics and coordinates](QuestPoseApp/README.md#ros-2-topics-and-coordinates) for the controller topics, coordinate conversion, and tracking loss behavior.
+
+### Controller inputs (native app 1.3)
+
+The same `--ros2` option publishes `sensor_msgs/msg/Joy` on `/quest/left/joy` and `/quest/right/joy`. Use a receiver with QPS3 support. The dashboard shows button presses, touch states, stick position, trigger and grip below each controller pose.
+
+```bash
+ros2 topic echo /quest/right/joy --qos-reliability best_effort
+ros2 topic hz /quest/left/joy
+```
+
+See the [Joy index map](QuestPoseApp/README.md#controller-inputs) before consuming these arrays. The right Meta system button is unavailable.

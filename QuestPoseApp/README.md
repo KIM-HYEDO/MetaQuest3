@@ -43,21 +43,24 @@ Each frame occupies one UDP datagram or one binary WebRTC message. Both formats 
 | Format | Sender | Bytes | Python struct |
 |---|---|---:|---|
 | QPS1 | Unity | 96 | `<4sIQQdd14f` |
-| QPS2 | Native 1.1 and WebXR | 124 | `<4sIQQdd21f` |
+| QPS2 | Native 1.1–1.2 and WebXR | 124 | `<4sIQQdd21f` |
+| QPS3 | Native 1.3 | 172 | `<4sIQQdd21f4fII4fII` |
 
 | Byte offset | Type | Field |
 |---:|---|---|
-| 0 | 4 bytes | Magic identifier, `QPS1` or `QPS2` |
-| 4 | uint32 | Validity mask. Left = 1, right = 2, headset = 4 (QPS2 only). Combine flags with bitwise OR. |
+| 0 | 4 bytes | Magic identifier, `QPS1`, `QPS2`, or `QPS3` |
+| 4 | uint32 | Validity mask. Left = 1, right = 2, headset = 4 (QPS2 and QPS3). Combine flags with bitwise OR. |
 | 8 | uint64 | Session ID |
 | 16 | uint64 | Frame sequence number |
 | 24 | float64 | Sender time in seconds, independent of the PC clock |
 | 32 | float64 | WebXR status ordering timestamp in milliseconds, zero for direct UDP |
 | 40 | float32 × 7 | Left grip, x, y, z, qx, qy, qz, qw |
 | 68 | float32 × 7 | Right grip in the same order |
-| 96 | float32 × 7 | Headset in the same order (QPS2 only) |
+| 96 | float32 × 7 | Headset in the same order (QPS2 and QPS3) |
 
 `PoseInput.push` decodes packets, checks sequence numbers, and stores accepted frames in `history`. Within a session it ignores sequence numbers at or below the last accepted number. Ignore pose fields whose validity bits are clear. The receiver reports unavailable poses as `null` in the JSON fields `left`, `right`, and `head`.
+
+QPS3 appends one 24-byte block per controller at offsets 124 (left) and 148 (right). Each block contains four float32 axes in Joy order, a uint32 button mask, and a uint32 availability mask. Bits 0–8 correspond to the first nine Joy button indices below. Availability bits 9, 10, and 11 represent the stick, trigger, and grip. Button indices 9 and 10 are derived on the PC. The terminal JSON includes `controls.left` and `controls.right` with named fields and a `buttons` object. Unavailable values are null.
 
 ## Optional Unity sender
 
@@ -75,7 +78,7 @@ The Unity app requests 120 FPS. Actual sampling depends on the runtime and app p
 
 ## ROS 2 topics and coordinates
 
-Use the [ROS 2 startup commands](../README.md#optional-ros-2-publishing) to enable the publisher inside the receiver. Only the PC needs ROS 2. The bridge uses the system Python packages `rclpy` and `geometry_msgs`. It requires no custom message build or colcon workspace. On a new Ubuntu 24.04 PC, follow the [Jazzy deb installation guide](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html) to configure the ROS repository. The ROS-Base installation is sufficient with `ros-jazzy-geometry-msgs` installed.
+Use the [ROS 2 startup commands](../README.md#optional-ros-2-publishing) to enable the publisher inside the receiver. Only the PC needs ROS 2. The bridge uses the system Python packages `rclpy`, `geometry_msgs`, and `sensor_msgs`. It requires no custom message build or colcon workspace. On a new Ubuntu 24.04 PC, follow the [Jazzy deb installation guide](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html) to configure the ROS repository. The ROS-Base installation is sufficient with `ros-jazzy-geometry-msgs` and `ros-jazzy-sensor-msgs` installed.
 
 The node `quest_pose_bridge` publishes `geometry_msgs/msg/PoseStamped` on three topics.
 
@@ -83,9 +86,33 @@ The node `quest_pose_bridge` publishes `geometry_msgs/msg/PoseStamped` on three 
 |---|---|
 | `/quest/left/pose` | Left controller grip |
 | `/quest/right/pose` | Right controller grip |
-| `/quest/head/pose` | Headset (QPS2 only) |
+| `/quest/head/pose` | Headset (QPS2 and QPS3) |
 
 - **Frame.** All messages use `quest_world`, the sender's local tracking origin expressed in [REP 103](https://www.ros.org/reps/rep-0103.html) axes (X forward, Y left, Z up). The bridge applies the basis change to both position and orientation. Direct UDP positions map to `(z, -x, y)`, and WebXR positions map to `(-z, -x, y)`. Positions use meters and orientations use normalized XYZW quaternions. The dashboard's Head view has no effect on these topics. No robot-base calibration or TF transform is provided.
 - **Time.** All valid poses from one frame share the PC ROS clock timestamp taken when the receiver accepts the frame. The timestamp does not measure the original sensor capture time.
 - **Delivery.** Use a best-effort subscriber. The publisher keeps one sample per topic and retains only the latest pending frame if publishing falls behind. Check the observed subscriber rate with `ros2 topic hz`.
 - **Tracking loss.** An unavailable pose produces no message for that device. Check timestamp freshness in subscribers and discard stale poses. The receiver never repeats the last pose to fill a gap.
+
+## Controller inputs
+
+The native app samples controls after the same OpenXR action sync as the poses. With `--ros2`, each active controller publishes `sensor_msgs/msg/Joy` on `/quest/left/joy` or `/quest/right/joy` with the same timestamp as that frame's poses. Use best-effort QoS. Controller inputs can remain active without optical pose tracking.
+
+| Index | Left | Right |
+|---|---|---|
+| axes[0] | Stick X (right positive) | Same |
+| axes[1] | Stick Y (up positive) | Same |
+| axes[2] | Index trigger | Same |
+| axes[3] | Grip squeeze | Same |
+| buttons[0] | X | A |
+| buttons[1] | Y | B |
+| buttons[2] | Stick click | Stick click |
+| buttons[3] | Menu | Unavailable (system button) |
+| buttons[4] | X touch | A touch |
+| buttons[5] | Y touch | B touch |
+| buttons[6] | Stick touch | Stick touch |
+| buttons[7] | Trigger touch | Trigger touch |
+| buttons[8] | Thumb rest touch | Thumb rest touch |
+| buttons[9] | Trigger ≥ 0.5 | Same |
+| buttons[10] | Grip ≥ 0.5 | Same |
+
+Stick axes range from −1 to 1. Trigger and grip range from 0 to 1. Unavailable Joy axes use zero. Button values are 1 for active, 0 for inactive, and −1 for unavailable. Compare explicitly with 1. These messages report sampled states, so short transitions can be missed. If all inputs are unavailable or streaming stops, no Joy message is sent for that hand. Reject stale samples. Hold Y and B together for two seconds to exit the app.
